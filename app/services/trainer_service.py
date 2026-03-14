@@ -14,6 +14,8 @@ from pathlib import Path
 
 import numpy as np
 
+from app.services import face_service
+
 from app.core import config
 
 logger = logging.getLogger(__name__)
@@ -103,6 +105,9 @@ async def train_employee(employee_id: str) -> dict:
     out_path = embeddings_dir / f"{employee_id}.npy"
     np.save(str(out_path), mean_embedding)
     logger.info("Saved embedding for %s (%d faces) → %s", employee_id, len(embeddings), out_path)
+
+    # Sync the in-memory cache so new embedding is available immediately
+    face_service.sync_embeddings()
 
     return {
         "employee_id": employee_id,

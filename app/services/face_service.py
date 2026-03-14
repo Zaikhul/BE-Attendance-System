@@ -2,7 +2,12 @@
 Face service — real-time face detection and recognition.
 
 Uses InsightFace for detection + embedding extraction and compares
-against saved ``.npy`` embeddings using cosine similarity.
+against an **in-memory cache** of saved embeddings using cosine similarity.
+
+Performance optimisations:
+  - Embedding cache loaded once at startup via ``load_embedding_cache()``.
+  - Cache refreshed on demand via ``sync_embeddings()`` (called after training).
+  - Incoming frames downscaled to max 640x480 before detection.
 """
 
 from __future__ import annotations
@@ -10,14 +15,16 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 from app.core import config
 
 logger = logging.getLogger(__name__)
 
-# Lazy-loaded InsightFace app (shared with trainer_service)
+# ── Module-level state ──────────────────────────────────────────────
 _face_app = None
+_embedding_cache: dict[str, np.ndarray] = {}
 
 
 def _get_face_app():
@@ -35,23 +42,64 @@ def _get_face_app():
     return _face_app
 
 
-def _load_embeddings() -> dict[str, np.ndarray]:
-    """
-    Load all saved ``.npy`` embeddings from the embeddings directory.
+# ── Embedding cache management ──────────────────────────────────────
 
-    Returns ``{employee_id: embedding_vector}``.
+def load_embedding_cache() -> int:
     """
+    Load all ``.npy`` embeddings from disk into the in-memory cache.
+
+    Called once at application startup.  Returns the number of
+    embeddings loaded.
+    """
+    global _embedding_cache
     emb_dir = Path(config.EMBEDDINGS_DIR)
     if not emb_dir.exists():
-        return {}
+        _embedding_cache = {}
+        return 0
 
-    db: dict[str, np.ndarray] = {}
+    new_cache: dict[str, np.ndarray] = {}
     for npy_file in emb_dir.glob("*.npy"):
         emp_id = npy_file.stem
-        db[emp_id] = np.load(str(npy_file))
+        new_cache[emp_id] = np.load(str(npy_file))
 
-    return db
+    _embedding_cache = new_cache
+    logger.info("Embedding cache loaded: %d employee(s).", len(_embedding_cache))
+    return len(_embedding_cache)
 
+
+def sync_embeddings() -> int:
+    """
+    Reload the embedding cache from disk.
+
+    Called after training completes to pick up newly generated
+    embeddings without requiring a server restart.
+    """
+    return load_embedding_cache()
+
+
+# ── Frame preprocessing ─────────────────────────────────────────────
+
+MAX_FRAME_W = 640
+MAX_FRAME_H = 480
+
+
+def _downscale_frame(frame: np.ndarray) -> np.ndarray:
+    """
+    Resize *frame* so that it fits within ``MAX_FRAME_W × MAX_FRAME_H``
+    while preserving aspect ratio.  Returns the original frame if it
+    is already small enough.
+    """
+    h, w = frame.shape[:2]
+    if w <= MAX_FRAME_W and h <= MAX_FRAME_H:
+        return frame
+
+    scale = min(MAX_FRAME_W / w, MAX_FRAME_H / h)
+    new_w = int(w * scale)
+    new_h = int(h * scale)
+    return cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
+
+
+# ── Recognition ─────────────────────────────────────────────────────
 
 def _cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
     """Compute cosine similarity between two vectors."""
@@ -61,7 +109,9 @@ def _cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
 def detect_and_recognise(frame: np.ndarray) -> list[dict]:
     """
     Run face detection on *frame* (BGR numpy array) and match each
-    detected face against the embedding database.
+    detected face against the **in-memory** embedding cache.
+
+    The frame is downscaled to max 640×480 before processing.
 
     Returns a list of dicts::
 
@@ -75,7 +125,7 @@ def detect_and_recognise(frame: np.ndarray) -> list[dict]:
         ]
     """
     face_app = _get_face_app()
-    embedding_db = _load_embeddings()
+    frame = _downscale_frame(frame)
 
     faces = face_app.get(frame)
     results: list[dict] = []
@@ -85,7 +135,7 @@ def detect_and_recognise(frame: np.ndarray) -> list[dict]:
         best_id: str | None = None
         best_score = -1.0
 
-        for emp_id, saved_emb in embedding_db.items():
+        for emp_id, saved_emb in _embedding_cache.items():
             score = _cosine_similarity(embedding, saved_emb)
             if score > best_score:
                 best_score = score

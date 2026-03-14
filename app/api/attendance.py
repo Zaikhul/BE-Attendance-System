@@ -1,5 +1,7 @@
 """
-Attendance HTTP endpoints — log queries and manual corrections.
+Attendance HTTP endpoints — log queries.
+
+Protected by ``require_leader_or_admin``.
 """
 
 from __future__ import annotations
@@ -11,8 +13,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.dependencies import require_leader_or_admin
 from app.db.session import get_db
 from app.models.attendance import Attendance
+from app.models.user import User
 from app.schemas.schemas import AttendanceOut
 
 router = APIRouter(prefix="/attendance", tags=["Attendance"])
@@ -26,6 +30,7 @@ async def list_attendance(
     skip: int = 0,
     limit: int = 100,
     db: AsyncSession = Depends(get_db),
+    _caller: User = Depends(require_leader_or_admin),
 ):
     """
     Query attendance logs with optional filters.
@@ -51,6 +56,7 @@ async def list_attendance(
 async def get_attendance(
     attendance_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
+    _caller: User = Depends(require_leader_or_admin),
 ):
     """Retrieve a single attendance record."""
     record = await db.get(Attendance, attendance_id)
