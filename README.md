@@ -72,7 +72,7 @@ All attendance operations are evaluated in **Western Indonesian Time (Asia/Jakar
 ### 1. Clone & Setup Environment
 
 ```bash
-git clone <repository-url>
+git clone <https://github.com/Zaikhul/BE-Attendance-System.git>
 cd Backend
 
 python -m venv venv
@@ -119,20 +119,20 @@ alembic upgrade head
 
 ### 4. Prepare Face Dataset
 
-Organize employee photos under `data/dataset/`:
+Organize employee photos under `data/dataset/`. **Folder names are used as the employee's display name**:
 
 ```
 data/dataset/
-├── emp_001/
+├── Zaikhul Sulthon S/
 │   ├── photo1.jpg
 │   ├── photo2.jpg
 │   └── photo3.jpg
-├── emp_002/
+├── John Doe/
 │   ├── photo1.jpg
 │   └── photo2.jpg
 ```
 
-> **Tip:** Use 3–5 clear, front-facing photos per employee for best accuracy.
+> **Tip:** Use 3–5 clear, front-facing photos per employee for best accuracy. The folder name will appear as the recognised identity in the WebSocket response.
 
 ---
 
@@ -185,11 +185,13 @@ All endpoints are prefixed with `/api/v1`.
 | `POST` | `/training/train/{emp_id}` | Admin | Train embeddings for one employee |
 | `POST` | `/training/train-all` | Admin | Batch-train all employees |
 
-### WebSocket — Real-Time Stream
+### WebSocket — Real-Time Stream (Hybrid Approach)
 
 **Endpoint:** `ws://localhost:8000/ws/stream?token=<JWT>`
 
 Authentication is performed during the handshake via the `token` query parameter. Only **Admin** and **Team Leader** roles are authorized.
+
+The backend uses a **hybrid rendering** approach: it performs face detection and recognition, then returns **JSON coordinates and identity data only**. No image drawing is done server-side — the frontend renders bounding boxes using the returned data.
 
 **Client sends** (JSON):
 
@@ -203,24 +205,26 @@ Authentication is performed during the handshake via the `token` query parameter
 
 ```json
 {
-  "faces": [
-    {
-      "employee_id": "emp_001",
-      "confidence": 0.92,
-      "bbox": [x1, y1, x2, y2]
-    }
-  ],
-  "attendance_events": [
-    {
-      "event": "check_in",
-      "employee_id": "emp_001",
-      "full_name": "John Doe",
-      "time": "2026-03-14T07:28:00+00:00",
-      "status": "present"
-    }
-  ]
+  "status": "success",
+  "name": "Zaikhul Sulthon S",
+  "box": {
+    "x": 120,
+    "y": 45,
+    "w": 180,
+    "h": 210
+  },
+  "attendance_status": "ON_TIME"
 }
 ```
+
+**Response Fields:**
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `status` | `string` | `"success"` \| `"unknown"` \| `"no_face"` \| `"error"` |
+| `name` | `string \| null` | Employee display name (from dataset folder) or `"Unknown"` |
+| `box` | `object \| null` | Bounding box with `x`, `y`, `w`, `h` (relative to 640×480) |
+| `attendance_status` | `string \| null` | `"ON_TIME"` \| `"LATE"` \| `"HALF_DAY"` \| `null` |
 
 **Attendance Cycle:**
 
@@ -266,7 +270,7 @@ Backend/
 │   └── websocket/              # Real-time handlers
 │       └── stream.py           # Frame processing + attendance recording
 ├── data/
-│   ├── dataset/                # Employee photos (organized by ID)
+│   ├── dataset/                # Employee photos (folder name = display name)
 │   └── embeddings/             # Generated .npy embedding files
 ├── tests/
 │   └── test_attendance_logic.py # Unit tests (21 tests)
